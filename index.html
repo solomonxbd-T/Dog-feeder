@@ -10,7 +10,7 @@
   catch(e) { location.replace("login.html"); }
 </script>
 <style>
-  :root{--bg:#2b3138;--card:#363d46;--line:#4a535e;--text:#e3e7eb;--muted:#9aa5b1;--accent:#7f9bb3;--ok:#7fae93;--warn:#c9a46b}
+  :root{--bg:#2b3138;--card:#363d46;--line:#4a535e;--text:#e3e7eb;--muted:#9aa5b1;--accent:#7f9bb3;--ok:#7fae93;--warn:#c9a46b;--bad:#d98a8a}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,sans-serif;display:flex;justify-content:center;padding:24px}
   .wrap{width:100%;max-width:420px}
@@ -20,27 +20,33 @@
   button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
   .label{color:var(--muted);font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px}
- 
+
   .schedule{width:100%;padding:28px 16px;border:0;border-radius:12px;background:var(--accent);color:#14181c;font-size:1.3rem;font-weight:700;cursor:pointer}
   .schedule small{display:block;margin-top:4px;font-size:.85rem;font-weight:500;opacity:.75}
- 
+
   .mdhead{display:flex;justify-content:space-between;align-items:center;width:100%;padding:0;background:none;border:0;color:var(--text);font-size:1rem;cursor:pointer;text-align:left}
   .mdhead .chev{color:var(--muted);transition:transform .15s}
   .mdhead[aria-expanded="true"] .chev{transform:rotate(180deg)}
   .mdbody{display:none;margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
   .mdbody.open{display:block}
- 
+
   .portions{display:flex;gap:10px;margin-bottom:14px}
   .portions button{flex:1;padding:14px 0;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:1.1rem;cursor:pointer}
   .portions button.active{border-color:var(--accent);background:var(--accent);color:#14181c;font-weight:700}
   .dispense{width:100%;padding:16px;border:0;border-radius:12px;background:var(--ok);color:#14181c;font-size:1.05rem;font-weight:700;cursor:pointer}
   .dispense:disabled{opacity:.5}
   .status{margin-top:10px;font-size:.85rem;color:var(--muted);min-height:1.2em}
- 
+
+  /* Feed log: fixed window (~5 rows), scrolls through the rest */
+  .logwrap{max-height:215px;overflow-y:auto;padding-right:4px}
   .log{list-style:none;margin:0;padding:0}
-  .log li{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-size:.92rem}
+  .log li{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);font-size:.92rem}
   .log li:last-child{border-bottom:0}
-  .log .r{color:var(--muted)}
+  .log .num{color:var(--muted);width:28px;flex:none;font-variant-numeric:tabular-nums}
+  .log .t{flex:1}
+  .log .r{color:var(--muted);text-align:right}
+  .log .err{color:var(--bad);font-weight:700;font-size:.75rem;display:block}
+  .log .pend{color:var(--warn);font-size:.75rem;display:block}
 </style>
 </head>
 <body>
@@ -49,14 +55,14 @@
     <h1>Pet Feeder</h1>
     <button class="signout" id="signoutBtn">Sign out</button>
   </div>
- 
+
   <div class="card">
     <button class="schedule" onclick="location.href='schedule.html'">
       Schedule
       <small>Set feeding times for each day</small>
     </button>
   </div>
- 
+
   <div class="card">
     <button class="mdhead" id="manualToggle" aria-expanded="false" aria-controls="manualBody">
       <span>Manual dispense</span>
@@ -73,13 +79,15 @@
       <div class="status" id="status"></div>
     </div>
   </div>
- 
+
   <div class="card">
-    <div class="label">Feed Log (last 5)</div>
-    <ul class="log" id="log"><li><span class="r">No entries yet</span></li></ul>
+    <div class="label">Feed Log (last 20)</div>
+    <div class="logwrap">
+      <ul class="log" id="log"><li><span class="r">No entries yet</span></li></ul>
+    </div>
   </div>
 </div>
- 
+
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 <script>
@@ -88,26 +96,28 @@
   });
   const db = firebase.database();
   const logsRef = db.ref("feed_logs");
-  const MAX_LOGS = 5;
- 
+  const MAX_LOGS = 20;
+  const ACK_TIMEOUT_MS = 20000;   // no confirmation from the feeder after this = error
+
   let revs = 1;
   let remote = [];
- 
+  let offset = 0;                 // server/client clock difference
+
   const $ = id => document.getElementById(id);
   function setStatus(msg){ $("status").textContent = msg; }
- 
+
   // Sign out
   $("signoutBtn").onclick = () => {
     try { localStorage.removeItem("feederAuth"); } catch(e) {}
     location.replace("login.html");
   };
- 
+
   // Manual dispense dropdown
   $("manualToggle").onclick = () => {
     const open = $("manualBody").classList.toggle("open");
     $("manualToggle").setAttribute("aria-expanded", open);
   };
- 
+
   // Portion selector
   $("portions").addEventListener("click", e => {
     const b = e.target.closest("button");
@@ -115,14 +125,14 @@
     revs = parseInt(b.dataset.revs, 10);
     document.querySelectorAll("#portions button").forEach(x => x.classList.toggle("active", x === b));
   });
- 
+
   function nowString(){
     return new Date().toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
   }
- 
+
   // Dispense
   $("dispenseBtn").onclick = pushFeed;
- 
+
   function pushFeed(){
     const entry = {
       time: String(nowString()),
@@ -136,7 +146,7 @@
       .catch(err => setStatus("Error: " + err.message))
       .finally(() => setTimeout(() => { $("dispenseBtn").disabled = false; }, 1500));
   }
- 
+
   // Keep at most MAX_LOGS entries
   function trimLogs(){
     return logsRef.orderByKey().once("value").then(snap => {
@@ -150,27 +160,59 @@
       }
     });
   }
- 
+
+  // Clock offset so the 20s timeout uses server time
+  db.ref(".info/serverTimeOffset").on("value", s => { offset = s.val() || 0; renderLog(); });
+
+  // Re-check every 5s so "Sending..." flips to an error on its own
+  setInterval(renderLog, 5000);
+
   // Live log
   logsRef.orderByKey().limitToLast(MAX_LOGS).on("value", snap => {
     remote = [];
     snap.forEach(c => { remote.push(c.val()); });
-    remote.reverse();
+    remote.reverse();               // newest first -> #1
     renderLog();
   });
- 
+
+  // Also clean up entries the feeder added
+  trimLogs();
+
   function renderLog(){
     const ul = $("log");
     ul.innerHTML = "";
     if(!remote.length){ ul.innerHTML = '<li><span class="r">No entries yet</span></li>'; return; }
-    remote.forEach(it => {
+
+    remote.forEach((it, i) => {
+      const age = Date.now() + offset - (it.timestamp || 0);
+      const state = it.status === "ok" ? "ok"
+                  : (it.status === "error" || age > ACK_TIMEOUT_MS) ? "error"
+                  : "pending";
+
       const li = document.createElement("li");
+
+      const n = document.createElement("span");
+      n.className = "num";
+      n.textContent = (i + 1) + ".";
+
       const t = document.createElement("span");
-      t.textContent = it.time;
+      t.className = "t";
+      t.textContent = typeof it.timestamp === "number"
+        ? new Date(it.timestamp).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"})
+        : it.time;
+
       const r = document.createElement("span");
       r.className = "r";
-      r.textContent = it.revs + " rev" + (it.revs > 1 ? "s" : "");
-      li.append(t, r);
+      r.textContent = it.revs + " rev" + (it.revs > 1 ? "s" : "") + (it.source === "schedule" ? " · scheduled" : "");
+
+      if(state !== "ok"){
+        const flag = document.createElement("span");
+        flag.className = state === "error" ? "err" : "pend";
+        flag.textContent = state === "error" ? "ERROR DISPENSING" : "Sending...";
+        r.prepend(flag);
+      }
+
+      li.append(n, t, r);
       ul.appendChild(li);
     });
   }
