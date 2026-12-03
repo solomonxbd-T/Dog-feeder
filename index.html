@@ -38,7 +38,11 @@
   .status{margin-top:10px;font-size:.85rem;color:var(--muted);min-height:1.2em}
 
   /* Feed log: fixed window (~5 rows), scrolls through the rest */
-  .logwrap{max-height:215px;overflow-y:auto;padding-right:4px}
+  .logwrap{max-height:215px;overflow-y:auto;padding-right:14px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+  .logwrap::-webkit-scrollbar{width:6px}
+  .logwrap::-webkit-scrollbar-track{background:transparent}
+  .logwrap::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
+  .logwrap::-webkit-scrollbar-thumb:hover{background:var(--muted)}
   .log{list-style:none;margin:0;padding:0}
   .log li{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);font-size:.92rem}
   .log li:last-child{border-bottom:0}
